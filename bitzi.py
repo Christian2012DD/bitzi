@@ -33,16 +33,17 @@ root.title("Bitzi")
 canvas = tk.Canvas(root, width=16 * CELL, height=20 * CELL,
                    bg="white", highlightthickness=0)
 canvas.pack()
+# Schatten: liegt in Zeile 19, also unter Bitzis Füßen
+canvas.create_rectangle(4 * CELL, 19 * CELL, 12 * CELL, 20 * CELL,
+                        fill="#E6E6E6", outline="")
 
 def pixel(col, row, color, tag=""):
-    # Zeichnet EIN Bitzi-Pixel an Spalte col, Zeile row
     x = col * CELL
     y = (row + OFF) * CELL
-    # tags = ein Name, mit dem wir die Rechtecke später wiederfinden
-    # (damit können wir die Augen später blinzeln lassen)
+    # Ein Tuple (feste Liste) mit zwei Tags: "pet" für ALLE Pixel, dazu der Einzel-Tag
+    tags = ("pet", tag) if tag else ("pet",)
     canvas.create_rectangle(x, y, x + CELL, y + CELL,
-                            fill=color, outline="", tags=tag)
-
+                            fill=color, outline="", tags=tags)
 # enumerate() gibt uns bei jeder Zeile die Nummer (row) UND den Text (line)
 for row, line in enumerate(BODY):
     for col, ch in enumerate(line):
@@ -107,12 +108,24 @@ def open_eyes():
     root.after(random.randint(2000, 5000), blink)
 
 root.after(3000, blink)  # das erste Blinzeln nach 3 Sekunden
+up = False  # steht Bitzi gerade oben?
+
+def bob():
+    global up
+    up = not up
+    # move(tag, dx, dy): verschiebt ALLE Rechtecke mit dem Tag
+    # y wird nach oben kleiner, deshalb -CELL = eine Zeile hoch
+    canvas.move("pet", 0, -CELL if up else CELL)
+    root.after(800, bob)  # alle 800 ms zwischen oben und unten wechseln
+
+bob()
+
 signal.signal(signal.SIGINT, stop)  # "Wenn Strg+C kommt, ruf stop() auf"
 
 def keepalive():
     # Ein Trick: Python prüft Signale nur, wenn gerade Python-Code läuft.
     # Dieser leere Aufruf alle 100 ms gibt Python die Chance dazu.
-    root.after(100, keepalive)
+    root.after(150, keepalive)
 
 keepalive()
 root.mainloop()
