@@ -696,7 +696,7 @@ def tick():
     global frame, tick_n, spark_on, offset_x, offset_y, eye_dx, eye_dy
     global kick, next_action, typed, last_activity, last_company
     if busy:                                     # Explosion oder Abschied läuft
-        root.after(100, tick)
+        root.after(75, tick)
         return
     frame += 1
     tick_n += 1
