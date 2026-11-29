@@ -5,8 +5,15 @@ import time
 import queue
 import math
 import os
+import sys
 import json
+import threading
 from collections import deque
+
+try:
+    import winsound   # in Windows eingebaut: einfache Töne, ohne Dateien
+except ImportError:
+    winsound = None   # Linux/Mac: dann bleibt Bitzi stumm
 
 # pynput hört auf Tastatur und Maus AUSSERHALB des Programms.
 # Installieren mit:  python -m pip install pynput
@@ -22,7 +29,20 @@ ROWS = OFF + 15   # Höhe der Zeichenfläche in Bitzi-Pixeln
 V = max(1, CELL // 7)   # Tempo-Einheit für Herzen, Funken und Laufen: wächst mit CELL
 SLEEP_AFTER = 45  # nach so vielen Sekunden ohne Aktivität schläft Bitzi ein
 SAD_AFTER = 1200  # nach 20 Minuten ohne Streicheln wird Bitzi kurz wehmütig
-SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitzi_save.json")
+
+
+def save_path():
+    # Als .exe liegt __file__ in einem temporären Ordner, der bei jedem Start gelöscht wird.
+    # Deshalb speichern wir dort in deinem Benutzerordner. Beim normalen Start bleibt es neben dem Skript.
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        folder = os.path.join(base, "Bitzi")
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, "bitzi_save.json")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitzi_save.json")
+
+
+SAVE = save_path()
 
 COLORS = {"O": "#4A2A1B", "B": "#E8825A", "L": "#F6B08F", "C": "#F29AA5"}
 BODY = [
@@ -94,7 +114,9 @@ friends = [n for n in saved.get("friends", []) if n in FRIEND_NAMES]   # gefunde
 def save():
     try:
         with open(SAVE, "w", encoding="utf-8") as f:
-            json.dump({"bond": round(bond, 1), "last_seen": time.time(), "friends": friends}, f)
+            json.dump({"bond": round(bond, 1), "last_seen": time.time(), "friends": friends,
+                       "walk": walk_on.get(), "react": react_on.get(),
+                       "care": care_on.get(), "sound": sound_on.get()}, f)
     except OSError:
         pass   # Speichern ist nett, aber nie ein Grund abzustürzen
 
@@ -131,9 +153,45 @@ canvas = tk.Canvas(root, width=W, height=H, bg=canvas_bg, highlightthickness=0)
 canvas.pack()
 root.geometry(f"+{SW - W - 60}+{SH - H - 100}")
 
-walk_on = tk.BooleanVar(value=True)
-react_on = tk.BooleanVar(value=True)
-care_on = tk.BooleanVar(value=True)
+# Die Menü-Schalter merken sich ihren Wert: gespeichert wird in bitzi_save.json
+walk_on = tk.BooleanVar(value=saved.get("walk", True))
+react_on = tk.BooleanVar(value=saved.get("react", True))
+care_on = tk.BooleanVar(value=saved.get("care", True))
+sound_on = tk.BooleanVar(value=saved.get("sound", False))   # Töne sind erst mal aus
+
+# ---------------------------------------------------------------- Töne
+# Jeder Ton ist eine Liste aus (Frequenz in Hz, Dauer in ms). Das ist alles, was winsound.Beep braucht.
+SOUNDS = {
+    "pet":     [(880, 60), (1175, 90)],
+    "levelup": [(523, 90), (659, 90), (784, 90), (1047, 220)],
+    "friend":  [(659, 80), (880, 80), (784, 80), (1047, 160)],
+    "hello":   [(784, 80), (988, 120)],
+    "tick":    [(900, 80)],
+    "boom":    [(300, 70), (220, 70), (160, 110), (110, 180), (80, 300)],
+    "sneeze":  [(1200, 50), (1500, 50), (400, 130)],
+    "shatter": [(500, 60), (350, 60), (250, 60), (180, 110)],
+}
+sound_lock = threading.Lock()
+
+
+def _play(seq):
+    # Läuft in einem eigenen Thread, denn Beep() wartet, bis der Ton fertig ist
+    try:
+        for freq, ms in seq:
+            winsound.Beep(freq, ms)
+    except Exception:
+        pass                      # kein Ton ist besser als ein Absturz
+    finally:
+        sound_lock.release()
+
+
+def sound(name):
+    if winsound is None or not sound_on.get():
+        return
+    if not sound_lock.acquire(blocking=False):   # es spielt schon etwas: überspringen
+        return
+    threading.Thread(target=_play, args=(SOUNDS[name],), daemon=True).start()
+
 
 canvas.create_rectangle(X0 + 4 * CELL, (ROWS - 1) * CELL, X0 + 12 * CELL, ROWS * CELL,
                         fill="#9A9A9A", outline="")
@@ -468,6 +526,7 @@ def gain(amount):
 
 def level_up():
     # Ein kleiner Festmoment, wenn ihr euch näher kommt
+    sound("levelup")
     set_state("done")
     for _ in range(6):
         spawn_heart()
@@ -484,6 +543,7 @@ def pet_bitzi():
     last_company = now
     was_bomb = state == "bomb"
     set_state("love")
+    sound("pet")
     if was_bomb:
         say("Entschärft! Puh!", 2500)
     for _ in range(3):
@@ -618,6 +678,7 @@ def run_action(t):
         elif t == 8:                             # HATSCHI
             wx = 1
             say("Hatschi!", 1200)
+            sound("sneeze")
             for _ in range(8):
                 spawn_particle()
         elif t < 11:
@@ -662,10 +723,12 @@ def run_action(t):
                 friends.append(name)
                 save()
                 say(f"Ich hab einen Freund gefunden: {name}!", 3500, keep=True)
+                sound("friend")
                 for _ in range(4):
                     spawn_heart()
             else:
                 say(f"Hallo, {name}!", 2000)
+                sound("hello")
         force_tx = act["side"]                   # Bitzi schaut zum Freund
         hopping = 8 <= t < 48
         phase = (t // 6) % 2                     # abwechselnd: erst Bitzi, dann der Freund
@@ -696,7 +759,7 @@ def tick():
     global frame, tick_n, spark_on, offset_x, offset_y, eye_dx, eye_dy
     global kick, next_action, typed, last_activity, last_company
     if busy:                                     # Explosion oder Abschied läuft
-        root.after(75, tick)
+        root.after(100, tick)
         return
     frame += 1
     tick_n += 1
@@ -765,6 +828,7 @@ def tick():
         wx = (1 if frame > 70 else 0.5) if frame % 2 else 0
         if frame in (70, 80, 90):
             say(str((100 - frame) // 10), 900)   # 3 ... 2 ... 1
+            sound("tick")
         if frame >= 100:
             explode()
             wx, wy = offset_x, offset_y          # in diesem Takt nichts mehr verschieben
@@ -974,6 +1038,7 @@ def shatter(boom=False, reassemble=False, done=None):
 def explode():
     hide_bubble()
     say("BUUUM!", 1500)
+    sound("boom")
     shatter(boom=True, reassemble=True, done=after_boom)
 
 
@@ -992,6 +1057,7 @@ def quit_bitzi(*_):
         canvas.itemconfigure(t, state="hidden")
     canvas.delete("friend")
     say("Tschüss!", 2000)
+    sound("shatter")
     shatter(done=root.quit)
 
 
@@ -1034,6 +1100,7 @@ menu.add_separator()
 menu.add_checkbutton(label="Spazieren gehen", variable=walk_on)
 menu.add_checkbutton(label="Auf Tastatur und Maus reagieren", variable=react_on)
 menu.add_checkbutton(label="Fürsorge-Hinweise (Pausen, spät)", variable=care_on)
+menu.add_checkbutton(label="Töne (nur Windows)", variable=sound_on)
 menu.add_separator()
 menu.add_command(label="Beenden", command=quit_bitzi)
 
