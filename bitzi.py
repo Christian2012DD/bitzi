@@ -63,6 +63,20 @@ LOVE_TEXT = [["Oh ... danke ..."], ["Das ist schön!"],
              ["Hab dich lieb!"], ["Du bist mein Lieblingsmensch!"]]
 
 
+# ================================================================ Freunde
+# Jeder Freund ist ein kleines Bild aus 7x6 Pixeln. Jeder Buchstabe ist eine Farbe.
+# Bitzi findet seine Freunde nach und nach: ein neuer Freund pro Freundschaftsstufe.
+FRIENDS = [
+    ("Blubb", ["..BBB..", ".BLBBB.", "BBBBBBB", "BBEBEBB", "BBBBBBB", ".BBBBB."],
+     {"B": "#5B8DEF", "L": "#A9C4F8", "E": "#2A1A12"}),
+    ("Pilzi", ["..RRR..", ".RWRRR.", "RRRRWRR", "RWRRRRR", ".SESES.", "..SSS.."],
+     {"R": "#E5534B", "W": "#FFFFFF", "S": "#F4E4C8", "E": "#2A1A12"}),
+    ("Küken", ["..YYY..", ".YYYYY.", "YYEYEYY", "YYYOYYY", ".YYYYY.", "..O.O.."],
+     {"Y": "#F5C542", "E": "#2A1A12", "O": "#E8825A"}),
+]
+FRIEND_NAMES = [f[0] for f in FRIENDS]
+
+
 def load_save():
     try:
         with open(SAVE, encoding="utf-8") as f:
@@ -74,12 +88,13 @@ def load_save():
 saved = load_save()
 bond = float(saved.get("bond", 0))      # 0 bis 100
 last_seen = saved.get("last_seen")      # wann Bitzi dich zuletzt gesehen hat
+friends = [n for n in saved.get("friends", []) if n in FRIEND_NAMES]   # gefundene Freunde
 
 
 def save():
     try:
         with open(SAVE, "w", encoding="utf-8") as f:
-            json.dump({"bond": round(bond, 1), "last_seen": time.time()}, f)
+            json.dump({"bond": round(bond, 1), "last_seen": time.time(), "friends": friends}, f)
     except OSError:
         pass   # Speichern ist nett, aber nie ein Grund abzustürzen
 
@@ -106,7 +121,9 @@ try:
 except tk.TclError:
     pass
 
-W = max(16 * CELL, 240)   # mindestens 240 breit, damit die Sprechblase Platz hat
+FC = max(3, CELL // 2)     # Größe eines Freund-Pixels (Freunde sind kleiner als Bitzi)
+FW = 7 * FC                # Breite eines Freundes
+W = max(16 * CELL + 2 * (FW + 8), 240)   # Platz für die Sprechblase UND Freunde seitlich
 H = ROWS * CELL
 X0 = (W - 16 * CELL) // 2  # Bitzi steht in der Mitte, X0 ist der Abstand links
 SW, SH = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -180,6 +197,52 @@ orbs = [canvas.create_rectangle(0, 0, CELL, CELL, fill=c, outline="", tags="orb"
 for t in ("yawn", "tear", "note", "shades", "glint", "orb"):
     canvas.itemconfigure(t, state="hidden")
 
+# ================================================================ Freunde: Funktionen
+def poof(cx, cy):
+    # Kleine Wolke: acht Funken fliegen nach außen (tick() bewegt sie wie alle Funken)
+    ps = max(2, CELL * 6 // 14)
+    for _ in range(8):
+        pid = canvas.create_rectangle(cx, cy, cx + ps, cy + ps, outline="", tags="part",
+                                      fill=random.choice([WHITE, PALE, PINK]))
+        parts.append([pid, random.choice([-2, -1, 1, 2]) * V,
+                      random.choice([-2, -1, 1, 2]) * V, 6])
+
+
+def spawn_friend(idx, side):
+    # Zeichnet den Freund neben Bitzi (side -1 = links, 1 = rechts) und gibt seine Mitte zurück
+    rows, colors = FRIENDS[idx][1], FRIENDS[idx][2]
+    bottom = (OFF + 14) * CELL                   # auf Höhe von Bitzis Füßen
+    top = bottom - 6 * FC
+    x0 = X0 - FW - 4 if side < 0 else X0 + 14 * CELL + 4
+    x0 = max(0, x0)
+    for r, line in enumerate(rows):
+        for c, ch in enumerate(line):
+            if ch != ".":
+                canvas.create_rectangle(x0 + c * FC, top + r * FC, x0 + (c + 1) * FC,
+                                        top + (r + 1) * FC, fill=colors[ch],
+                                        outline="", tags="friend")
+    pos = (x0 + 3.5 * FC, top + 3 * FC)
+    poof(*pos)
+    return pos
+
+
+def friend_move(dx, dy):
+    # Verschiebt den Freund auf die Position (dx, dy) relativ zu seinem Platz
+    ox, oy = act["off"]
+    if (dx, dy) != (ox, oy):
+        canvas.move("friend", dx - ox, dy - oy)
+        act["off"] = (dx, dy)
+
+
+def pick_friend():
+    # Gibt (Nummer, ist_neu) zurück, oder None, wenn Bitzi noch keine Freunde hat
+    if len(friends) < min(level(), len(FRIENDS)):
+        return len(friends), True                # ein neuer Freund wartet darauf, gefunden zu werden
+    if friends:
+        return FRIEND_NAMES.index(random.choice(friends)), False
+    return None
+
+
 # ================================================================ Zustände
 STATES = {  # name: (Menütext, Sprechblase)
     "idle":    ("Ruhe", ""),
@@ -209,6 +272,8 @@ offset_x = offset_y = 0
 eye_dx = eye_dy = 0
 hearts, parts = [], []
 hover_block = 0       # bis zu diesem Takt wird Hover ignoriert (nach 'Aktion vorführen')
+busy = False          # True während Explosion oder Abschied: dann steht die normale Logik still
+quitting = False
 heart_count = 0
 return_job = bubble_job = None
 sticky = False       # eine wichtige Sprechblase wird nicht von Zustandswechseln gelöscht
@@ -312,6 +377,7 @@ def clear_action():
     global act, shut
     act = None
     shut = False
+    canvas.delete("friend")
     for t in ("yawn", "note", "glint", "orb"):
         canvas.itemconfigure(t, state="hidden")
     canvas.itemconfigure("footL", state="normal")
@@ -320,13 +386,15 @@ def clear_action():
 
 
 ACTION_LEN = {"hop": 6, "look": 30, "wiggle": 10, "yawn": 22, "sneeze": 14,
-              "dance": 24, "land": 6, "cool": 36, "juggle": 40}
+              "dance": 24, "land": 6, "cool": 36, "juggle": 40, "meet": 70}
 
 
 def start_action(name=None):
     global act
     if name is None:
         choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance", "cool", "juggle"]
+        if friends:
+            choices.append("meet")               # bekannte Freunde besuchen ihn
         if walk_on.get():
             choices.append("walk")
         name = random.choice(choices)
@@ -345,6 +413,8 @@ def bubble_for(name):
 
 def set_state(name):
     global state, frame, last_activity, return_job, spark_on, next_action
+    if busy:
+        return
     if return_job is not None:
         root.after_cancel(return_job)
         return_job = None
@@ -408,9 +478,14 @@ def level_up():
 
 def pet_bitzi():
     global last_pet, last_company
+    if busy:
+        return
     now = time.monotonic()
     last_company = now
+    was_bomb = state == "bomb"
     set_state("love")
+    if was_bomb:
+        say("Entschärft! Puh!", 2500)
     for _ in range(3):
         spawn_heart()
     back_to_idle_later(4000)
@@ -572,6 +647,37 @@ def run_action(t):
             canvas.coords(orb, ox - CELL // 2, oy - CELL // 2, ox + CELL // 2, oy + CELL // 2)
             canvas.itemconfigure(orb, state="normal")
         force_tx = (-1, 0, 1, 0)[(t // 4) % 4]   # Bitzi schaut den Kugeln nach
+    elif n == "meet":
+        if t == 0:
+            pick = pick_friend()
+            if pick is None:                     # noch keine Freunde
+                say("Noch keine Freunde ... aber ich finde bestimmt welche!", 3000)
+                act["t"] = act["len"]            # Aktion sofort beenden
+                return 0, 0, None
+            idx, is_new = pick
+            act.update(idx=idx, side=random.choice([-1, 1]), off=(0, 0))
+            act["pos"] = spawn_friend(idx, act["side"])
+            name = FRIENDS[idx][0]
+            if is_new:
+                friends.append(name)
+                save()
+                say(f"Ich hab einen Freund gefunden: {name}!", 3500, keep=True)
+                for _ in range(4):
+                    spawn_heart()
+            else:
+                say(f"Hallo, {name}!", 2000)
+        force_tx = act["side"]                   # Bitzi schaut zum Freund
+        hopping = 8 <= t < 48
+        phase = (t // 6) % 2                     # abwechselnd: erst Bitzi, dann der Freund
+        wy = -1 if (hopping and phase == 0) else 0
+        friend_move(0, -2 * FC if (hopping and phase == 1) else 0)
+        if hopping and t % 12 == 0:
+            spawn_heart()
+        if t == act["len"] - 10:
+            say(f"Tschüss, {FRIENDS[act['idx']][0]}!", 1500)
+        if t == act["len"] - 1:                  # letzter Takt: Freund verschwindet mit Puff
+            poof(*act["pos"])
+            canvas.delete("friend")
     elif n == "walk":
         speed = max(1, round(3 * CELL / 14))
         nx = root.winfo_x() + speed * walk_dir
@@ -589,6 +695,9 @@ def run_action(t):
 def tick():
     global frame, tick_n, spark_on, offset_x, offset_y, eye_dx, eye_dy
     global kick, next_action, typed, last_activity, last_company
+    if busy:                                     # Explosion oder Abschied läuft
+        root.after(100, tick)
+        return
     frame += 1
     tick_n += 1
     now = time.monotonic()
@@ -622,7 +731,9 @@ def tick():
     force_tx = None
     if state == "idle":
         wy = -1 if (frame // 8) % 2 else 0
-        if act is None and frame >= next_action:
+        if act is None and len(friends) < min(level(), len(FRIENDS)) and frame >= 30:
+            start_action("meet")                 # ein neuer Freund wartet darauf, gefunden zu werden
+        elif act is None and frame >= next_action:
             start_action()
         if act is not None:
             wx2, wy2, force_tx = run_action(act["t"])
@@ -650,7 +761,13 @@ def tick():
         wy = (0, -1, -2, -1, 0, 0)[frame % 6]
         canvas.itemconfigure("conf", state="normal" if (frame // 3) % 2 else "hidden")
     elif state == "bomb":
-        wx = 0.5 if frame % 2 else 0
+        # Die Lunte brennt 10 Sekunden. Ab Sekunde 7 zittert er stärker und zählt runter.
+        wx = (1 if frame > 70 else 0.5) if frame % 2 else 0
+        if frame in (70, 80, 90):
+            say(str((100 - frame) // 10), 900)   # 3 ... 2 ... 1
+        if frame >= 100:
+            explode()
+            wx, wy = offset_x, offset_y          # in diesem Takt nichts mehr verschieben
     elif state == "love":
         wy = (0, -1, 0, 0)[(frame // 2) % 4]
         if frame % 4 == 0:
@@ -745,6 +862,8 @@ drag = {"x": 0, "y": 0, "wx": 0, "wy": 0, "moved": False}
 
 def on_press(event):
     global last_activity
+    if busy:
+        return
     last_activity = time.monotonic()
     clear_action()
     root.focus_force()
@@ -753,6 +872,8 @@ def on_press(event):
 
 
 def on_motion(event):
+    if busy:
+        return
     dx, dy = event.x_root - drag["x"], event.y_root - drag["y"]
     if abs(dx) + abs(dy) > 4:
         drag["moved"] = True
@@ -763,6 +884,8 @@ def on_motion(event):
 
 
 def on_release(event):
+    if busy:
+        return
     if not drag["moved"]:
         pet_bitzi()
     else:
@@ -776,30 +899,127 @@ def set_hover(value):
     hovered = value
 
 
+def shatter(boom=False, reassemble=False, done=None):
+    # Jeder sichtbare Bitzi-Pixel wird zu einem Trümmerstück, das fliegt, fällt und abprallt.
+    # boom=True: dazu Funken und ein Druckring. reassemble=True: die Teile fliegen zurück.
+    global busy
+    busy = True
+    items = [i for i in canvas.find_withtag("pet") if canvas.itemcget(i, "state") != "hidden"]
+    home = {i: canvas.coords(i) for i in items}  # so sah Bitzi vorher aus
+    vel = {i: [random.uniform(-6, 6) * V, random.uniform(-12, -4) * V] for i in items}
+    extras = []
+    cx, cy = X0 + 8 * CELL, (OFF + 7) * CELL
+    ring = None
+    if boom:
+        ps = max(3, CELL * 8 // 14)
+        for _ in range(22):
+            e = canvas.create_rectangle(cx, cy, cx + ps, cy + ps, outline="",
+                                        fill=random.choice([YELLOW, "#F5A623", RED, WHITE]))
+            extras.append(e)
+            vel[e] = [random.uniform(-10, 10) * V, random.uniform(-11, 4) * V]
+        ring = canvas.create_oval(cx, cy, cx, cy, outline=YELLOW, width=3)
+    ground = (ROWS - 1) * CELL
+    k = [0]
+
+    def fly():
+        k[0] += 1
+        for i in items + extras:
+            canvas.move(i, vel[i][0], vel[i][1])
+            vel[i][1] += 0.9 * V                 # Schwerkraft
+            y2 = canvas.coords(i)[3]
+            if y2 > ground:                      # Aufprall: gedämpft nach oben abprallen
+                canvas.move(i, 0, ground - y2)
+                vel[i][1] = -abs(vel[i][1]) * 0.45
+                vel[i][0] *= 0.7
+        if ring is not None:
+            if k[0] <= 8:
+                r = k[0] * 7 * V                 # der Druckring wächst
+                canvas.coords(ring, cx - r, cy - r, cx + r, cy + r)
+            else:
+                canvas.delete(ring)
+        if k[0] < 36:
+            root.after(30, fly)
+        else:
+            finish()
+
+    def finish():
+        global busy
+        for e in extras:
+            canvas.delete(e)
+        if not reassemble:
+            if done:
+                root.after(500, done)            # Trümmer bleiben kurz liegen
+            return
+        start = {i: canvas.coords(i) for i in items}
+        m = [0]
+
+        def back():
+            global busy
+            m[0] += 1
+            f = m[0] / 20
+            f = f * f * (3 - 2 * f)              # sanft losfliegen, sanft ankommen
+            for i in items:
+                canvas.coords(i, *[a + (b - a) * f for a, b in zip(start[i], home[i])])
+            if m[0] < 20:
+                root.after(30, back)
+            else:
+                busy = False
+                if done:
+                    done()
+        root.after(400, back)
+
+    root.after(30, fly)
+
+
+def explode():
+    hide_bubble()
+    say("BUUUM!", 1500)
+    shatter(boom=True, reassemble=True, done=after_boom)
+
+
+def after_boom():
+    set_state("idle")
+    say("Puh ... das war knapp!", 3000)
+
+
 def quit_bitzi(*_):
-    root.quit()
+    global quitting
+    if quitting or busy:                         # zweiter Druck (oder mitten in der Explosion): sofort
+        root.quit()
+        return
+    quitting = True
+    for t in ("q", "dots", "conf", "zzz", "tear", "note", "orb", "glint"):
+        canvas.itemconfigure(t, state="hidden")
+    canvas.delete("friend")
+    say("Tschüss!", 2000)
+    shatter(done=root.quit)
 
 
 def show_menu(event):
     need = next((n for n, _ in LEVELS if n > bond), None)
     more = f", noch {int(need - bond) + 1} bis zur nächsten Stufe" if need else ""
     menu.entryconfigure(0, label=f"Freundschaft: {LEVELS[level()][1]}{more}")
+    menu.entryconfigure(1, label="Freunde: " + (", ".join(friends) if friends else "noch keine"))
     menu.tk_popup(event.x_root, event.y_root)
 
 
 menu = tk.Menu(root, tearoff=0)
 menu.add_command(label="", state="disabled")     # Eintrag 0: Freundschaftsanzeige
+menu.add_command(label="", state="disabled")     # Eintrag 1: gefundene Freunde
 menu.add_separator()
 for n in MANUAL:
     menu.add_command(label=STATES[n][0], command=lambda n=n: set_state(n))
 ACTION_LABELS = {"hop": "Hüpfen", "look": "Umschauen", "wiggle": "Wackeln", "yawn": "Gähnen",
                  "sneeze": "Niesen", "dance": "Tanzen", "cool": "Sonnenbrille",
-                 "juggle": "Kreisende Kugeln", "walk": "Spazieren"}
+                 "juggle": "Kreisende Kugeln", "walk": "Spazieren",
+                 "meet": "Freund besucht mich"}
 
 
 def play(name):
     # Eine Aktion sofort starten (zum Ausprobieren)
     global hover_block
+    if busy:
+        return
     set_state("idle")
     start_action(name)
     hover_block = tick_n + ACTION_LEN.get(name, 60) + 5
@@ -831,7 +1051,7 @@ for i, n in enumerate(MANUAL, start=1):
 # ================================================================ Strg+C
 def stop(signum, frame_):
     print("Bitzi schläft jetzt ein ...")
-    root.quit()
+    root.after(0, quit_bitzi)                    # in der Tk-Schleife ausführen, nicht mitten im Takt
 
 
 signal.signal(signal.SIGINT, stop)
