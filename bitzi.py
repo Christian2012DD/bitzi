@@ -20,7 +20,7 @@ CELL = 8          # so groß ist ein "Bitzi-Pixel" auf dem Bildschirm (14 = gro�
 OFF = 9           # Bitzi beginnt 9 Zeilen von oben (oben: Platz für Herzen und Blase)
 ROWS = OFF + 15   # Höhe der Zeichenfläche in Bitzi-Pixeln
 V = max(1, CELL // 7)   # Tempo-Einheit für Herzen, Funken und Laufen: wächst mit CELL
-SLEEP_AFTER = 25  # nach so vielen Sekunden ohne Aktivität schläft Bitzi ein
+SLEEP_AFTER = 45  # nach so vielen Sekunden ohne Aktivität schläft Bitzi ein
 SAD_AFTER = 1200  # nach 20 Minuten ohne Streicheln wird Bitzi kurz wehmütig
 SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitzi_save.json")
 
@@ -208,6 +208,7 @@ hovered = False
 offset_x = offset_y = 0
 eye_dx = eye_dy = 0
 hearts, parts = [], []
+hover_block = 0       # bis zu diesem Takt wird Hover ignoriert (nach 'Aktion vorführen')
 heart_count = 0
 return_job = bubble_job = None
 sticky = False       # eine wichtige Sprechblase wird nicht von Zustandswechseln gelöscht
@@ -319,13 +320,13 @@ def clear_action():
 
 
 ACTION_LEN = {"hop": 6, "look": 30, "wiggle": 10, "yawn": 22, "sneeze": 14,
-              "dance": 24, "land": 6, "cool": 36, "juggle": 40, "shake":16}
+              "dance": 24, "land": 6, "cool": 36, "juggle": 40}
 
 
 def start_action(name=None):
     global act
     if name is None:
-        choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance", "cool", "juggle", "shake"]
+        choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance", "cool", "juggle"]
         if walk_on.get():
             choices.append("walk")
         name = random.choice(choices)
@@ -351,7 +352,7 @@ def set_state(name):
     state = name
     frame = 0
     last_activity = time.monotonic()
-    next_action = random.randint(80, 160)
+    next_action = random.randint(40, 90)
     for t in ("q", "dots", "conf", "zzz", "tear"):
         canvas.itemconfigure(t, state="hidden")
     warm = name in ("love", "hover")
@@ -594,7 +595,7 @@ def tick():
     drain_events()
 
     # Maus über Bitzi?
-    if hovered and state == "idle":
+    if hovered and state == "idle" and tick_n > hover_block:
         set_state("hover")
     elif hovered and state == "sad":
         pet_bitzi()                              # Trost! Er freut sich riesig
@@ -631,7 +632,7 @@ def tick():
             act["t"] += 1
             if act["t"] >= act["len"]:
                 clear_action()
-                next_action = frame + random.randint(80, 160)
+                next_action = frame + random.randint(40, 90)
         if level() >= 2 and random.random() < 0.004:
             spawn_heart()                        # enge Freunde verschenken Herzen
         if now - last_activity > SLEEP_AFTER:
@@ -791,6 +792,24 @@ menu.add_command(label="", state="disabled")     # Eintrag 0: Freundschaftsanzei
 menu.add_separator()
 for n in MANUAL:
     menu.add_command(label=STATES[n][0], command=lambda n=n: set_state(n))
+ACTION_LABELS = {"hop": "Hüpfen", "look": "Umschauen", "wiggle": "Wackeln", "yawn": "Gähnen",
+                 "sneeze": "Niesen", "dance": "Tanzen", "cool": "Sonnenbrille",
+                 "juggle": "Kreisende Kugeln", "walk": "Spazieren"}
+
+
+def play(name):
+    # Eine Aktion sofort starten (zum Ausprobieren)
+    global hover_block
+    set_state("idle")
+    start_action(name)
+    hover_block = tick_n + ACTION_LEN.get(name, 60) + 5
+
+
+actions_menu = tk.Menu(menu, tearoff=0)
+# Alles aus ACTION_LEN kommt automatisch ins Menü, auch deine neue Aktion "shake"
+for n in [a for a in ACTION_LEN if a != "land"] + ["walk"]:
+    actions_menu.add_command(label=ACTION_LABELS.get(n, n), command=lambda n=n: play(n))
+menu.add_cascade(label="Aktion vorführen", menu=actions_menu)
 menu.add_separator()
 menu.add_checkbutton(label="Spazieren gehen", variable=walk_on)
 menu.add_checkbutton(label="Auf Tastatur und Maus reagieren", variable=react_on)
