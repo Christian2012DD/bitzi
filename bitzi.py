@@ -3,6 +3,7 @@ import signal
 import random
 import time
 import queue
+import math
 import os
 import json
 from collections import deque
@@ -15,9 +16,10 @@ try:
 except Exception:
     HAVE_PYNPUT = False
 
-CELL = 8         # so groß ist ein "Bitzi-Pixel" auf dem Bildschirm
-OFF = 7           # Bitzi beginnt 7 Zeilen von oben (oben: Platz für Herzen und Blase)
-ROWS = 22         # Höhe der Zeichenfläche in Bitzi-Pixeln
+CELL = 8          # so groß ist ein "Bitzi-Pixel" auf dem Bildschirm (14 = groß, 8 = klein)
+OFF = 9           # Bitzi beginnt 9 Zeilen von oben (oben: Platz für Herzen und Blase)
+ROWS = OFF + 15   # Höhe der Zeichenfläche in Bitzi-Pixeln
+V = max(1, CELL // 7)   # Tempo-Einheit für Herzen, Funken und Laufen: wächst mit CELL
 SLEEP_AFTER = 25  # nach so vielen Sekunden ohne Aktivität schläft Bitzi ein
 SAD_AFTER = 1200  # nach 20 Minuten ohne Streicheln wird Bitzi kurz wehmütig
 SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitzi_save.json")
@@ -48,7 +50,7 @@ HEART = [".#.#.",
          "#####",
          ".###.",
          "..#.."]
-HP = 6  # Größe eines Herz-Pixels in echten Pixeln
+HP = max(2, CELL * 6 // 14)  # Größe eines Herz-Pixels in echten Pixeln
 
 # ================================================================ Freundschaft
 # Bitzi merkt sich, wie gut ihr euch versteht. Das wird in einer kleinen
@@ -104,7 +106,9 @@ try:
 except tk.TclError:
     pass
 
-W, H = 16 * CELL, ROWS * CELL
+W = max(16 * CELL, 240)   # mindestens 240 breit, damit die Sprechblase Platz hat
+H = ROWS * CELL
+X0 = (W - 16 * CELL) // 2  # Bitzi steht in der Mitte, X0 ist der Abstand links
 SW, SH = root.winfo_screenwidth(), root.winfo_screenheight()
 canvas = tk.Canvas(root, width=W, height=H, bg=canvas_bg, highlightthickness=0)
 canvas.pack()
@@ -114,12 +118,12 @@ walk_on = tk.BooleanVar(value=True)
 react_on = tk.BooleanVar(value=True)
 care_on = tk.BooleanVar(value=True)
 
-canvas.create_rectangle(4 * CELL, (ROWS - 1) * CELL, 12 * CELL, ROWS * CELL,
+canvas.create_rectangle(X0 + 4 * CELL, (ROWS - 1) * CELL, X0 + 12 * CELL, ROWS * CELL,
                         fill="#9A9A9A", outline="")
 
 
 def pixel(col, row, color, tag="", pet=True):
-    x, y = col * CELL, (row + OFF) * CELL
+    x, y = X0 + col * CELL, (row + OFF) * CELL
     tags = [t for t in (tag, "pet" if pet else "") if t]
     return canvas.create_rectangle(x, y, x + CELL, y + CELL,
                                    fill=color, outline="", tags=tuple(tags))
@@ -158,11 +162,22 @@ for col, row, color in [(1, -3, RED), (14, -4, "#3AA9A0"), (3, -4, YELLOW),
                         (4, -1, "#3AA9A0"), (11, -3, RED)]:
     pixel(col, row, color, "conf", pet=False)
 tear = pixel(5, 9, TEAR, "tear", pet=False)         # Träne für den traurigen Zustand
-canvas.create_text(11 * CELL, (OFF + 1) * CELL, text="", anchor="w",
-                   font=("Arial", 14, "bold"), fill=PURPLE, tags="zzz")
-canvas.create_text(8 * CELL, 4 * CELL, text="♪", font=("Arial", 18, "bold"),
+canvas.create_text(X0 + 11 * CELL, (OFF + 1) * CELL, text="", anchor="w",
+                   font=("Arial", 12, "bold"), fill=PURPLE, tags="zzz")
+canvas.create_text(X0 + 8 * CELL, 4 * CELL, text="♪", font=("Arial", 14, "bold"),
                    fill=PURPLE, tags="note")
-for t in ("yawn", "tear", "note"):
+# Sonnenbrille: zwei Gläser (je 3x2 Pixel) und eine Brücke dazwischen
+for col, row in [(c, r) for c in (4, 5, 6, 9, 10, 11) for r in (7, 8)] + [(7, 7), (8, 7)]:
+    pixel(col, row, "#1B1B24", "shades")
+pixel(4, 7, "#6C7BA8", "shades")                    # Glanz im linken Glas
+pixel(9, 7, "#6C7BA8", "shades")                    # Glanz im rechten Glas
+# Glitzer-Stern neben dem Kopf (blitzt kurz auf)
+for col, row in [(14, 4), (13, 4), (15, 4), (14, 3), (14, 5)]:
+    pixel(col, row, "#FFD84D", "glint")
+# drei Kugeln, die später um die Antenne kreisen (kein "pet": sie wippen nicht mit)
+orbs = [canvas.create_rectangle(0, 0, CELL, CELL, fill=c, outline="", tags="orb")
+        for c in (YELLOW, PINK, "#5B8DEF")]
+for t in ("yawn", "tear", "note", "shades", "glint", "orb"):
     canvas.itemconfigure(t, state="hidden")
 
 # ================================================================ Zustände
@@ -222,7 +237,9 @@ def say(text, ms=2200, keep=False):
         return
     hide_bubble()
     sticky = keep
-    t = canvas.create_text(8 * CELL, 2 * CELL, text=text, width=200,
+    # anchor="s": die Blase wächst von ihrer Unterkante nach oben, nie aus dem Fenster
+    t = canvas.create_text(W // 2, (OFF - 3) * CELL, anchor="s", justify="center",
+                           text=text, width=W - 30,
                            font=("Arial", 10, "bold"), fill=DARK, tags="bubble")
     x1, y1, x2, y2 = canvas.bbox(t)
     r = canvas.create_rectangle(x1 - 6, y1 - 4, x2 + 6, y2 + 4,
@@ -244,7 +261,7 @@ def spawn_heart():
     global heart_count
     heart_count += 1
     tag = f"h{heart_count}"
-    x = random.randint(4 * CELL, 10 * CELL)
+    x = X0 + random.randint(4 * CELL, 10 * CELL)
     y = (OFF + 2) * CELL
     color = random.choice(["#E5536B", "#F28BA0", "#F5B5B1"])
     for r, line in enumerate(HEART):
@@ -259,24 +276,28 @@ def spawn_heart():
 def spawn_particle():
     if len(parts) >= 20:
         return
-    x = random.randint(5 * CELL, 11 * CELL)
+    ps = max(2, CELL * 6 // 14)                  # Größe eines Funkens
+    x = X0 + random.randint(5 * CELL, 11 * CELL)
     y = (OFF + 3) * CELL
-    pid = canvas.create_rectangle(x, y, x + 6, y + 6, outline="", tags="part",
+    pid = canvas.create_rectangle(x, y, x + ps, y + ps, outline="", tags="part",
                                   fill=random.choice([YELLOW, PINK, WHITE, "#5B8DEF"]))
-    parts.append([pid, random.choice([-2, -1, 0, 1, 2]),
-                  -random.randint(3, 6), random.randint(6, 10)])
+    parts.append([pid, random.choice([-1, 0, 1]) * V,
+                  -random.randint(2, 4) * V, random.randint(6, 10)])
 
 
 def apply_eyes():
     # genau EINE der drei Augen-Varianten ist sichtbar
-    happy = state in ("done", "love", "hover") or (act is not None and act["name"] == "dance")
-    if happy:
+    name_now = act["name"] if act is not None else ""
+    happy = state in ("done", "love", "hover") or name_now == "dance"
+    if name_now == "cool":
+        mode = "shades"
+    elif happy:
         mode = "happy"
     elif state == "sleep" or blinking or shut:
         mode = "closed"
     else:
         mode = "eyes"
-    for name in ("eyes", "closed", "happy"):
+    for name in ("eyes", "closed", "happy", "shades"):
         canvas.itemconfigure(name, state="normal" if name == mode else "hidden")
 
 
@@ -290,7 +311,7 @@ def clear_action():
     global act, shut
     act = None
     shut = False
-    for t in ("yawn", "note"):
+    for t in ("yawn", "note", "glint", "orb"):
         canvas.itemconfigure(t, state="hidden")
     canvas.itemconfigure("footL", state="normal")
     canvas.itemconfigure("footR", state="normal")
@@ -298,13 +319,13 @@ def clear_action():
 
 
 ACTION_LEN = {"hop": 6, "look": 30, "wiggle": 10, "yawn": 22, "sneeze": 14,
-              "dance": 24, "land": 6}
+              "dance": 24, "land": 6, "cool": 36, "juggle": 40, "shake":16}
 
 
 def start_action(name=None):
     global act
     if name is None:
-        choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance"]
+        choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance", "cool", "juggle", "shake"]
         if walk_on.get():
             choices.append("walk")
         name = random.choice(choices)
@@ -532,12 +553,30 @@ def run_action(t):
         wy = -1 if t % 4 < 2 else 0
         if t % 6 == 0:                           # eine neue Note an neuer Stelle
             canvas.itemconfigure("note", state="normal", text=random.choice(["♪", "♫"]))
-            canvas.coords("note", random.randint(2, 13) * CELL, (OFF - 2) * CELL)
+            canvas.coords("note", X0 + random.randint(2, 13) * CELL, (OFF - 2) * CELL)
+    elif n == "cool":
+        if t == 0:
+            say("Cool.", 1500)
+        wy = -1 if (t // 6) % 2 else 0           # lässig langsam wippen
+        # das Glitzern blitzt zweimal kurz auf
+        canvas.itemconfigure("glint", state="normal" if t in (12, 13, 14, 26, 27) else "hidden")
+    elif n == "juggle":
+        if t == 0:
+            say("Hopp, hopp!", 1500)
+        # drei Kugeln kreisen um die Antenne: x folgt cos(), y folgt sin()
+        for i, orb in enumerate(orbs):
+            angle = t * 0.5 + i * 2 * math.pi / 3
+            ox = X0 + 8 * CELL + math.cos(angle) * 4 * CELL
+            oy = (OFF - 1) * CELL + math.sin(angle) * 1.5 * CELL
+            canvas.coords(orb, ox - CELL // 2, oy - CELL // 2, ox + CELL // 2, oy + CELL // 2)
+            canvas.itemconfigure(orb, state="normal")
+        force_tx = (-1, 0, 1, 0)[(t // 4) % 4]   # Bitzi schaut den Kugeln nach
     elif n == "walk":
-        nx = root.winfo_x() + 3 * walk_dir
-        if nx < 0 or nx > SW - W:
+        speed = max(1, round(3 * CELL / 14))
+        nx = root.winfo_x() + speed * walk_dir
+        if nx < -X0 or nx > SW - W + X0:         # X0: der leere Rand zählt nicht
             walk_dir = -walk_dir
-            nx = root.winfo_x() + 3 * walk_dir
+            nx = root.winfo_x() + speed * walk_dir
         root.geometry(f"+{nx}+{root.winfo_y()}")
         left = (t // 3) % 2 == 0
         canvas.itemconfigure("footL", state="hidden" if left else "normal")
@@ -639,7 +678,7 @@ def tick():
     elif state == "sad":
         wy = 1                                   # lässt den Kopf hängen
         row = 9 + (frame // 3) % 4               # Träne rollt nach unten
-        canvas.coords(tear, 5 * CELL, (row + OFF) * CELL, 6 * CELL, (row + OFF + 1) * CELL)
+        canvas.coords(tear, X0 + 5 * CELL, (row + OFF) * CELL, X0 + 6 * CELL, (row + OFF + 1) * CELL)
         if frame > 200:
             set_state("idle")
     canvas.move("pet", (wx - offset_x) * CELL, (wy - offset_y) * CELL)
@@ -647,7 +686,7 @@ def tick():
 
     # Augen
     tx = ty = 0
-    cx, cy = root.winfo_rootx() + 8 * CELL, root.winfo_rooty() + (OFF + 7) * CELL
+    cx, cy = root.winfo_rootx() + X0 + 8 * CELL, root.winfo_rooty() + (OFF + 7) * CELL
     if state == "idle":
         if force_tx is not None:
             tx = force_tx
@@ -665,8 +704,8 @@ def tick():
 
     # Herzen und Funken fliegen hoch
     for h in hearts[:]:
-        canvas.move(h[0], 2 if (frame // 3) % 2 else -2, -4)
-        h[1] -= 4
+        canvas.move(h[0], V if (frame // 3) % 2 else -V, -2 * V)
+        h[1] -= 2 * V
         if h[1] < -40:
             canvas.delete(h[0])
             hearts.remove(h)
