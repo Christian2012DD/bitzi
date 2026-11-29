@@ -1,13 +1,26 @@
 import tkinter as tk
 import signal
 import random
-import sys
 import time
+import queue
+import os
+import json
+from collections import deque
 
-CELL = 14      # so groß ist ein "Bitzi-Pixel" auf dem Bildschirm
-OFF = 7        # Bitzi beginnt 7 Zeilen von oben (oben ist Platz für Herzen und Sprechblase)
-ROWS = 22      # Höhe der Zeichenfläche in Bitzi-Pixeln
-SLEEP_AFTER = 25  # nach so vielen Sekunden Ruhe schläft Bitzi ein
+# pynput hört auf Tastatur und Maus AUSSERHALB des Programms.
+# Installieren mit:  python -m pip install pynput
+try:
+    from pynput import keyboard, mouse
+    HAVE_PYNPUT = True
+except Exception:
+    HAVE_PYNPUT = False
+
+CELL = 8         # so groß ist ein "Bitzi-Pixel" auf dem Bildschirm
+OFF = 7           # Bitzi beginnt 7 Zeilen von oben (oben: Platz für Herzen und Blase)
+ROWS = 22         # Höhe der Zeichenfläche in Bitzi-Pixeln
+SLEEP_AFTER = 25  # nach so vielen Sekunden ohne Aktivität schläft Bitzi ein
+SAD_AFTER = 1200  # nach 20 Minuten ohne Streicheln wird Bitzi kurz wehmütig
+SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitzi_save.json")
 
 COLORS = {"O": "#4A2A1B", "B": "#E8825A", "L": "#F6B08F", "C": "#F29AA5"}
 BODY = [
@@ -29,15 +42,55 @@ BODY = [
 DARK, WHITE = "#2A1A12", "#FFFFFF"
 YELLOW, PALE = "#F5C542", "#FAE3A0"
 RED, PINK, LIGHTPINK = "#E5534B", "#F5B5B1", "#F4C0D1"
-PURPLE = "#7F77DD"
-CHEEK, CHEEK_LOVE = "#F29AA5", "#EE5F78"
+PURPLE, TEAR = "#7F77DD", "#7DB8F0"
+CHEEK_LOVE = "#EE5F78"
 HEART = [".#.#.",
          "#####",
          ".###.",
          "..#.."]
 HP = 6  # Größe eines Herz-Pixels in echten Pixeln
 
-# ---------------------------------------------------------------- Fenster
+# ================================================================ Freundschaft
+# Bitzi merkt sich, wie gut ihr euch versteht. Das wird in einer kleinen
+# Datei neben dem Programm gespeichert, damit er sich nach dem Neustart erinnert.
+LEVELS = [(0, "Fremde"), (10, "Bekannte"), (30, "Freunde"), (60, "beste Freunde")]
+CHEEK_BY_LEVEL = ["#F29AA5", "#F29AA5", "#F08A9A", "#EE7488"]  # je näher, desto roter
+HOVER_TEXT = [["Oh! H-hallo ..."], ["Hihi!", "Oh, hallo!"],
+              ["Hihi, das kitzelt!", "Da bist du ja!"], ["Ich mag dich so sehr!", "Bleib noch ein bisschen!"]]
+LOVE_TEXT = [["Oh ... danke ..."], ["Das ist schön!"],
+             ["Hab dich lieb!"], ["Du bist mein Lieblingsmensch!"]]
+
+
+def load_save():
+    try:
+        with open(SAVE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}   # keine Datei oder kaputt -> wie beim allerersten Start
+
+
+saved = load_save()
+bond = float(saved.get("bond", 0))      # 0 bis 100
+last_seen = saved.get("last_seen")      # wann Bitzi dich zuletzt gesehen hat
+
+
+def save():
+    try:
+        with open(SAVE, "w", encoding="utf-8") as f:
+            json.dump({"bond": round(bond, 1), "last_seen": time.time()}, f)
+    except OSError:
+        pass   # Speichern ist nett, aber nie ein Grund abzustürzen
+
+
+def level():
+    lv = 0
+    for i, (need, _) in enumerate(LEVELS):
+        if bond >= need:
+            lv = i
+    return lv
+
+
+# ================================================================ Fenster
 root = tk.Tk()
 root.title("Bitzi")
 root.overrideredirect(True)        # kein Rahmen, keine Titelleiste
@@ -49,15 +102,18 @@ try:
     root.attributes("-transparentcolor", TRANSPARENT)  # klappt nur auf Windows
     canvas_bg = TRANSPARENT
 except tk.TclError:
-    pass                           # andere Systeme: weißer Hintergrund
+    pass
 
 W, H = 16 * CELL, ROWS * CELL
+SW, SH = root.winfo_screenwidth(), root.winfo_screenheight()
 canvas = tk.Canvas(root, width=W, height=H, bg=canvas_bg, highlightthickness=0)
 canvas.pack()
-# Startposition: unten rechts auf dem Bildschirm
-root.geometry(f"+{root.winfo_screenwidth() - W - 60}+{root.winfo_screenheight() - H - 100}")
+root.geometry(f"+{SW - W - 60}+{SH - H - 100}")
 
-# Schatten am Boden (kein "pet"-Tag, bleibt beim Hüpfen stehen)
+walk_on = tk.BooleanVar(value=True)
+react_on = tk.BooleanVar(value=True)
+care_on = tk.BooleanVar(value=True)
+
 canvas.create_rectangle(4 * CELL, (ROWS - 1) * CELL, 12 * CELL, ROWS * CELL,
                         fill="#9A9A9A", outline="")
 
@@ -69,68 +125,103 @@ def pixel(col, row, color, tag="", pet=True):
                                    fill=color, outline="", tags=tuple(tags))
 
 
-# ---------------------------------------------------------------- Bitzi zeichnen
+# ================================================================ Bitzi zeichnen
 for row, line in enumerate(BODY):
     for col, ch in enumerate(line):
-        if ch != ".":
-            pixel(col, row, COLORS[ch], "cheek" if ch == "C" else "")
+        if ch == ".":
+            continue
+        tag = ""
+        if ch == "C":
+            tag = "cheek"
+        elif row == 13:
+            tag = "footL" if col < 8 else "footR"  # Füße einzeln, fürs Laufen
+        pixel(col, row, COLORS[ch], tag)
 
 for col, row in [(6, 7), (5, 8), (6, 8), (10, 7), (9, 8), (10, 8)]:
     pixel(col, row, DARK, "eyes")
 pixel(5, 7, WHITE, "eyes")
 pixel(9, 7, WHITE, "eyes")
-# Lidschlag / Schlafaugen: zwei dünne Striche
 for col, row in [(5, 8), (6, 8), (9, 8), (10, 8)]:
-    pixel(col, row, DARK, "closed")
-# Freudenaugen: ^ ^
+    pixel(col, row, DARK, "closed")                 # Lidschlag / Schlafaugen
 for col, row in [(5, 8), (6, 7), (7, 8), (9, 8), (10, 7), (11, 8)]:
-    pixel(col, row, DARK, "happy")
-# Funke an der Antenne
+    pixel(col, row, DARK, "happy")                  # Freudenaugen ^ ^
+for col, row in [(7, 11), (8, 11)]:
+    pixel(col, row, DARK, "yawn")                   # offener Mund
 for col, row in [(7, -1), (8, -1), (7, 0), (8, 0), (7, -2), (8, -2),
                  (6, -1), (6, 0), (9, -1), (9, 0)]:
     pixel(col, row, YELLOW, "spark")
-# Dinge, die NICHT mit Bitzi hüpfen (pet=False)
 for col, row in [(12, -2), (13, -2), (14, -2), (14, -1), (13, 0), (13, 2)]:
     pixel(col, row, PURPLE, "q", pet=False)
 dot_ids = [pixel(col, -1, PALE, "dots", pet=False) for col in (11, 13, 15)]
 for col, row, color in [(1, -3, RED), (14, -4, "#3AA9A0"), (3, -4, YELLOW),
-                        (12, -5, "#5B8DEF"), (0, 4, CHEEK), (15, 3, YELLOW),
+                        (12, -5, "#5B8DEF"), (0, 4, "#F29AA5"), (15, 3, YELLOW),
                         (4, -1, "#3AA9A0"), (11, -3, RED)]:
     pixel(col, row, color, "conf", pet=False)
+tear = pixel(5, 9, TEAR, "tear", pet=False)         # Träne für den traurigen Zustand
 canvas.create_text(11 * CELL, (OFF + 1) * CELL, text="", anchor="w",
                    font=("Arial", 14, "bold"), fill=PURPLE, tags="zzz")
+canvas.create_text(8 * CELL, 4 * CELL, text="♪", font=("Arial", 18, "bold"),
+                   fill=PURPLE, tags="note")
+for t in ("yawn", "tear", "note"):
+    canvas.itemconfigure(t, state="hidden")
 
-# ---------------------------------------------------------------- Zustände
+# ================================================================ Zustände
 STATES = {  # name: (Menütext, Sprechblase)
     "idle":    ("Ruhe", ""),
     "working": ("Arbeitet", "Ich arbeite ..."),
     "waiting": ("Wartet", "Ich warte auf dich ..."),
     "done":    ("Fertig", "Fertig! Gut gemacht!"),
     "bomb":    ("Bombe", "Hilfe, ich brenne!"),
-    "love":    ("Verliebt", "Hab dich lieb!"),
+    "love":    ("Verliebt", ""),            # Text hängt von der Freundschaft ab
     "sleep":   ("Schläft", ""),
+    "sad":     ("Traurig", "Bist du noch da? ..."),
+    "hover":   ("", ""),                    # automatisch: Maus ist auf Bitzi
+    "typing":  ("", "Ich tippe mit!"),      # automatisch: du tippst irgendwo
+    "held":    ("", "Wiiih!"),              # automatisch: du trägst ihn
 }
-ORDER = list(STATES)
-PERIOD = {"idle": 8, "working": 2, "waiting": 4, "done": 3, "bomb": 1, "love": 3}
+MANUAL = ["idle", "working", "waiting", "done", "bomb", "love", "sleep", "sad"]
+PERIOD = {"idle": 8, "working": 2, "waiting": 4, "done": 3, "bomb": 1,
+          "love": 3, "hover": 3, "typing": 2, "held": 3}
 
 state = "idle"
-frame = 0
+frame = 0            # Takte seit dem letzten Zustandswechsel
+tick_n = 0           # alle Takte, wird nie zurückgesetzt
 spark_on = True
 blinking = False
+shut = False         # Augen zu (gähnen, niesen)
+hovered = False
 offset_x = offset_y = 0
 eye_dx = eye_dy = 0
-hearts = []           # Liste von [tag, y]
+hearts, parts = [], []
 heart_count = 0
-love_job = None
-bubble_job = None
+return_job = bubble_job = None
+sticky = False       # eine wichtige Sprechblase wird nicht von Zustandswechseln gelöscht
 last_activity = time.monotonic()
+last_company = time.monotonic()   # wann du zuletzt Bitzi selbst berührt hast
+last_pet = 0.0
+last_key = 0.0
+last_fast_say = 0.0
+last_input = 0.0
+work_start = time.monotonic()
+last_care = last_night = -1e9
+typed = 0
+kick = 0
+keys = deque()
+glance = (0, 0, 0)   # (x, y, bis welchem Takt)
+act = None           # laufende Zufallsaktion
+next_action = 100
+walk_dir = 1
+events = queue.SimpleQueue()   # hier landen Tasten und Klicks aus dem Hintergrund
 
 
-def say(text, ms=2200):
-    global bubble_job
-    hide_bubble()
+def say(text, ms=2200, keep=False):
+    global bubble_job, sticky
     if not text:
+        if not sticky:          # leere Blase löscht nur unwichtige Blasen
+            hide_bubble()
         return
+    hide_bubble()
+    sticky = keep
     t = canvas.create_text(8 * CELL, 2 * CELL, text=text, width=200,
                            font=("Arial", 10, "bold"), fill=DARK, tags="bubble")
     x1, y1, x2, y2 = canvas.bbox(t)
@@ -141,10 +232,11 @@ def say(text, ms=2200):
 
 
 def hide_bubble():
-    global bubble_job
+    global bubble_job, sticky
     if bubble_job is not None:
         root.after_cancel(bubble_job)
         bubble_job = None
+    sticky = False
     canvas.delete("bubble")
 
 
@@ -164,11 +256,23 @@ def spawn_heart():
     hearts.append([tag, y])
 
 
+def spawn_particle():
+    if len(parts) >= 20:
+        return
+    x = random.randint(5 * CELL, 11 * CELL)
+    y = (OFF + 3) * CELL
+    pid = canvas.create_rectangle(x, y, x + 6, y + 6, outline="", tags="part",
+                                  fill=random.choice([YELLOW, PINK, WHITE, "#5B8DEF"]))
+    parts.append([pid, random.choice([-2, -1, 0, 1, 2]),
+                  -random.randint(3, 6), random.randint(6, 10)])
+
+
 def apply_eyes():
     # genau EINE der drei Augen-Varianten ist sichtbar
-    if state in ("done", "love"):
+    happy = state in ("done", "love", "hover") or (act is not None and act["name"] == "dance")
+    if happy:
         mode = "happy"
-    elif state == "sleep" or blinking:
+    elif state == "sleep" or blinking or shut:
         mode = "closed"
     else:
         mode = "eyes"
@@ -176,17 +280,61 @@ def apply_eyes():
         canvas.itemconfigure(name, state="normal" if name == mode else "hidden")
 
 
+def set_shut(value):
+    global shut
+    shut = value
+    apply_eyes()
+
+
+def clear_action():
+    global act, shut
+    act = None
+    shut = False
+    for t in ("yawn", "note"):
+        canvas.itemconfigure(t, state="hidden")
+    canvas.itemconfigure("footL", state="normal")
+    canvas.itemconfigure("footR", state="normal")
+    apply_eyes()
+
+
+ACTION_LEN = {"hop": 6, "look": 30, "wiggle": 10, "yawn": 22, "sneeze": 14,
+              "dance": 24, "land": 6}
+
+
+def start_action(name=None):
+    global act
+    if name is None:
+        choices = ["hop", "look", "wiggle", "yawn", "sneeze", "dance"]
+        if walk_on.get():
+            choices.append("walk")
+        name = random.choice(choices)
+    length = random.randint(30, 60) if name == "walk" else ACTION_LEN[name]
+    act = {"name": name, "t": 0, "len": length}
+    apply_eyes()
+
+
+def bubble_for(name):
+    if name == "love":
+        return random.choice(LOVE_TEXT[level()])
+    if name == "hover":
+        return random.choice(HOVER_TEXT[level()])
+    return STATES[name][1]
+
+
 def set_state(name):
-    global state, frame, last_activity, love_job, spark_on
-    if love_job is not None:
-        root.after_cancel(love_job)
-        love_job = None
+    global state, frame, last_activity, return_job, spark_on, next_action
+    if return_job is not None:
+        root.after_cancel(return_job)
+        return_job = None
+    clear_action()
     state = name
     frame = 0
     last_activity = time.monotonic()
-    for t in ("q", "dots", "conf", "zzz"):
+    next_action = random.randint(80, 160)
+    for t in ("q", "dots", "conf", "zzz", "tear"):
         canvas.itemconfigure(t, state="hidden")
-    canvas.itemconfigure("cheek", fill=CHEEK_LOVE if name == "love" else CHEEK)
+    warm = name in ("love", "hover")
+    canvas.itemconfigure("cheek", fill=CHEEK_LOVE if warm else CHEEK_BY_LEVEL[level()])
     if name == "working":
         canvas.itemconfigure("dots", state="normal")
     elif name == "waiting":
@@ -195,35 +343,233 @@ def set_state(name):
         canvas.itemconfigure("conf", state="normal")
     elif name == "sleep":
         canvas.itemconfigure("zzz", state="normal")
+    elif name == "sad":
+        canvas.itemconfigure("tear", state="normal")
     spark_on = True
     canvas.itemconfigure("spark", fill=spark_color(True))
     apply_eyes()
-    say(STATES[name][1])
+    say(bubble_for(name), 1800 if name in ("hover", "typing", "held") else 2200)
 
 
 def spark_color(on):
     if state in ("bomb", "waiting"):
         return RED if on else PINK
-    if state == "love":
+    if state in ("love", "hover"):
         return PINK if on else LIGHTPINK
-    if state == "sleep":
+    if state in ("sleep", "sad"):
         return PALE
     return YELLOW if on else PALE
 
 
+def back_to_idle_later(ms):
+    global return_job
+    return_job = root.after(ms, lambda: set_state("idle"))
+
+
+def gain(amount):
+    global bond
+    before = level()
+    bond = min(100.0, bond + amount)
+    if level() > before:
+        level_up()
+
+
+def level_up():
+    # Ein kleiner Festmoment, wenn ihr euch näher kommt
+    set_state("done")
+    for _ in range(6):
+        spawn_heart()
+    say(f"Wir sind jetzt {LEVELS[level()][1]}!", 4000, keep=True)
+    back_to_idle_later(4500)
+    save()
+
+
 def pet_bitzi():
-    # Bitzi wurde angeklickt -> Liebe!
+    global last_pet, last_company
+    now = time.monotonic()
+    last_company = now
     set_state("love")
     for _ in range(3):
         spawn_heart()
-    global love_job
-    love_job = root.after(4000, lambda: set_state("idle"))
+    back_to_idle_later(4000)
+    if now - last_pet > 3:      # nur alle 3 Sekunden zählt ein Streicheln
+        last_pet = now
+        gain(1)                 # kann ein Level-Up auslösen und überschreibt dann alles
 
 
-# ---------------------------------------------------------------- Takt
+# ================================================================ Fürsorge
+def is_late():
+    h = time.localtime().tm_hour
+    return h >= 23 or h < 5
+
+
+def note_activity(now):
+    global work_start, last_input, last_care, last_night
+    if now - last_input > 300:  # 5 Minuten Pause -> neue Arbeitsphase
+        work_start = now
+    last_input = now
+    if not care_on.get():
+        return
+    if now - work_start > 3600 and now - last_care > 3600:
+        last_care = now
+        say("Du bist schon über eine Stunde dran. Trink was, ich pass auf!", 5000, keep=True)
+    elif is_late() and now - last_night > 1800:
+        last_night = now
+        say("Es ist schon spät ... schlaf bald, ja?", 5000, keep=True)
+
+
+# ================================================================ Eingaben von außerhalb
+def on_key():
+    global last_key, typed, kick, last_fast_say
+    now = time.monotonic()
+    last_key = now
+    typed += 1
+    kick = 2
+    gain(0.01)                  # gemeinsam arbeiten verbindet, ganz langsam
+    keys.append(now)
+    while keys and now - keys[0] > 1:
+        keys.popleft()
+    if state in ("idle", "hover", "sleep", "sad"):
+        was_asleep = state == "sleep"
+        set_state("typing")
+        if was_asleep:
+            say("Oh, du schreibst!", 1800)
+    if state == "typing":
+        spawn_particle()
+        if len(keys) >= 8 and now - last_fast_say > 15:
+            last_fast_say = now
+            say("Wow, so schnell!", 1800)
+    note_activity(now)
+
+
+def on_click(x, y):
+    global glance
+    glance = (x, y, tick_n + 15)          # Bitzi schaut kurz dorthin
+    if state == "idle" and act is None:
+        start_action("hop")
+    note_activity(time.monotonic())
+
+
+def drain_events():
+    global last_activity
+    while True:
+        try:
+            ev = events.get_nowait()
+        except queue.Empty:
+            return
+        if not react_on.get():
+            continue
+        last_activity = time.monotonic()
+        if ev[0] == "k":
+            on_key()
+        else:
+            on_click(ev[1], ev[2])
+
+
+def start_listeners():
+    # WICHTIG: Von jeder Taste wird NUR gezählt, dass etwas gedrückt wurde.
+    # Welche Taste es war, wird nie angeschaut, gespeichert oder gedruckt.
+    if not HAVE_PYNPUT:
+        print("Tipp: 'python -m pip install pynput' installieren, dann reagiert Bitzi "
+              "auch auf Tastatur und Maus außerhalb seines Fensters.")
+        return []
+    try:
+        kl = keyboard.Listener(on_press=lambda key: events.put(("k",)))
+        ml = mouse.Listener(
+            on_click=lambda x, y, button, pressed: events.put(("c", x, y)) if pressed else None)
+        kl.daemon = ml.daemon = True
+        kl.start()
+        ml.start()
+        return [kl, ml]
+    except Exception as e:
+        print("Globale Eingaben nicht verfügbar:", e)
+        return []
+
+
+# ================================================================ Takt
+def eye_dir(px, py):
+    return (1 if px > 3 * CELL else -1 if px < -3 * CELL else 0,
+            1 if py > 3 * CELL else -1 if py < -3 * CELL else 0)
+
+
+def run_action(t):
+    # Ein Schritt der laufenden Zufallsaktion. Gibt die Verschiebung (wx, wy) zurück.
+    global walk_dir
+    n = act["name"]
+    wx = wy = 0
+    force_tx = None
+    if n == "hop":
+        wy = (-1, -2, -3, -2, -1, 0)[min(t, 5)]
+    elif n == "wiggle":
+        wx = (0, 0.5, 0, -0.5)[t % 4]
+    elif n == "look":
+        force_tx = -1 if t < 10 else 1 if t < 20 else -1
+    elif n == "land":
+        wy = (1, 0, -1, 0, 0, 0)[min(t, 5)]     # kurz zusammenstauchen, dann hoch
+    elif n == "yawn":
+        now_yawn = 4 <= t < 16
+        if now_yawn != shut:
+            set_shut(now_yawn)
+            canvas.itemconfigure("yawn", state="normal" if now_yawn else "hidden")
+        wy = -1 if shut else 0
+    elif n == "sneeze":
+        if t < 8:                                # Luft holen: Augen zu, hochziehen
+            if not shut:
+                set_shut(True)
+            wy = -(t // 3)
+            wx = 0.5 if t % 2 else 0
+        elif t == 8:                             # HATSCHI
+            wx = 1
+            say("Hatschi!", 1200)
+            for _ in range(8):
+                spawn_particle()
+        elif t < 11:
+            wx = 0.5
+        elif shut:
+            set_shut(False)
+    elif n == "dance":
+        wx = (-1, 0, 1, 0)[(t // 2) % 4]
+        wy = -1 if t % 4 < 2 else 0
+        if t % 6 == 0:                           # eine neue Note an neuer Stelle
+            canvas.itemconfigure("note", state="normal", text=random.choice(["♪", "♫"]))
+            canvas.coords("note", random.randint(2, 13) * CELL, (OFF - 2) * CELL)
+    elif n == "walk":
+        nx = root.winfo_x() + 3 * walk_dir
+        if nx < 0 or nx > SW - W:
+            walk_dir = -walk_dir
+            nx = root.winfo_x() + 3 * walk_dir
+        root.geometry(f"+{nx}+{root.winfo_y()}")
+        left = (t // 3) % 2 == 0
+        canvas.itemconfigure("footL", state="hidden" if left else "normal")
+        canvas.itemconfigure("footR", state="normal" if left else "hidden")
+        wy = -1 if t % 6 < 3 else 0
+    return wx, wy, force_tx
+
+
 def tick():
-    global frame, spark_on, offset_x, offset_y, eye_dx, eye_dy
+    global frame, tick_n, spark_on, offset_x, offset_y, eye_dx, eye_dy
+    global kick, next_action, typed, last_activity, last_company
     frame += 1
+    tick_n += 1
+    now = time.monotonic()
+    drain_events()
+
+    # Maus über Bitzi?
+    if hovered and state == "idle":
+        set_state("hover")
+    elif hovered and state == "sad":
+        pet_bitzi()                              # Trost! Er freut sich riesig
+        say("Du bist wieder da!", 2500)
+    elif not hovered and state == "hover":
+        set_state("idle")
+
+    # Tippen aufgehört?
+    if state == "typing" and now - last_key > 2.5:
+        tired = typed >= 30
+        typed = 0
+        set_state("idle")                        # set_state leert die Blase ...
+        if tired:
+            say("Puh, viel getippt!", 2000)      # ... deshalb erst danach sprechen
 
     # Funke
     p = PERIOD.get(state, 0)
@@ -231,12 +577,29 @@ def tick():
         spark_on = not spark_on
         canvas.itemconfigure("spark", fill=spark_color(spark_on))
 
-    # Bewegung von Bitzi
+    # Bewegung
     wx, wy = 0, 0
+    force_tx = None
     if state == "idle":
         wy = -1 if (frame // 8) % 2 else 0
-        if time.monotonic() - last_activity > SLEEP_AFTER:
+        if act is None and frame >= next_action:
+            start_action()
+        if act is not None:
+            wx2, wy2, force_tx = run_action(act["t"])
+            wx = wx2
+            if wy2:                              # nur wenn die Aktion hoch/runter will,
+                wy = wy2                         # sonst bleibt das ruhige Wippen
+            act["t"] += 1
+            if act["t"] >= act["len"]:
+                clear_action()
+                next_action = frame + random.randint(80, 160)
+        if level() >= 2 and random.random() < 0.004:
+            spawn_heart()                        # enge Freunde verschenken Herzen
+        if now - last_activity > SLEEP_AFTER:
             set_state("sleep")
+        elif level() >= 1 and now - last_company > SAD_AFTER and act is None:
+            last_company = now                   # nur einmal pro Zeitraum, nie als Strafe
+            set_state("sad")
     elif state == "working":
         wx = 0.5 if (frame // 2) % 2 else 0
         for i, d in enumerate(dot_ids):
@@ -252,31 +615,67 @@ def tick():
         wy = (0, -1, 0, 0)[(frame // 2) % 4]
         if frame % 4 == 0:
             spawn_heart()
+    elif state == "hover":
+        wy = -1 if (frame // 3) % 2 else 0
+        last_activity = last_company = now
+        if frame % 10 == 0:
+            gain(0.1)                            # Nähe zählt, ganz sanft
+        if frame > 30 and frame % 6 == 0:
+            spawn_heart()
+    elif state == "typing":
+        wx = 0.5 if (frame // 2) % 2 else 0
+        wy = -1 if kick > 0 else 0
+        kick = max(0, kick - 1)
+    elif state == "held":
+        wx = 0.5 if (frame // 3) % 2 else -0.5   # baumelt hin und her
+        wy = -1
+        last_activity = last_company = now
+        left = (frame // 3) % 2 == 0
+        canvas.itemconfigure("footL", state="hidden" if left else "normal")
+        canvas.itemconfigure("footR", state="normal" if left else "hidden")
     elif state == "sleep":
         wy = -1 if (frame // 15) % 2 else 0
         canvas.itemconfigure("zzz", text=("z", "zZ", "zZZ")[(frame // 8) % 3])
+    elif state == "sad":
+        wy = 1                                   # lässt den Kopf hängen
+        row = 9 + (frame // 3) % 4               # Träne rollt nach unten
+        canvas.coords(tear, 5 * CELL, (row + OFF) * CELL, 6 * CELL, (row + OFF + 1) * CELL)
+        if frame > 200:
+            set_state("idle")
     canvas.move("pet", (wx - offset_x) * CELL, (wy - offset_y) * CELL)
     offset_x, offset_y = wx, wy
 
-    # Augen schauen zum Mauszeiger (nur in Ruhe)
+    # Augen
     tx = ty = 0
+    cx, cy = root.winfo_rootx() + 8 * CELL, root.winfo_rooty() + (OFF + 7) * CELL
     if state == "idle":
-        px = root.winfo_pointerx() - (root.winfo_rootx() + 8 * CELL)
-        py = root.winfo_pointery() - (root.winfo_rooty() + (OFF + 7) * CELL)
-        tx = 1 if px > 3 * CELL else -1 if px < -3 * CELL else 0
-        ty = 1 if py > 3 * CELL else -1 if py < -3 * CELL else 0
+        if force_tx is not None:
+            tx = force_tx
+        elif tick_n < glance[2]:
+            tx, ty = eye_dir(glance[0] - cx, glance[1] - cy)
+        else:
+            px, py = root.winfo_pointerx(), root.winfo_pointery()
+            tx, ty = eye_dir(px - cx, py - cy)
+    elif state in ("typing", "sad"):
+        ty = 1                                   # schaut nach unten
     if (tx, ty) != (eye_dx, eye_dy):
         for t in ("eyes", "closed"):
             canvas.move(t, (tx - eye_dx) * CELL, (ty - eye_dy) * CELL)
         eye_dx, eye_dy = tx, ty
 
-    # Herzen steigen auf und verschwinden oben
+    # Herzen und Funken fliegen hoch
     for h in hearts[:]:
         canvas.move(h[0], 2 if (frame // 3) % 2 else -2, -4)
         h[1] -= 4
         if h[1] < -40:
             canvas.delete(h[0])
             hearts.remove(h)
+    for pt in parts[:]:
+        canvas.move(pt[0], pt[1], pt[2])
+        pt[3] -= 1
+        if pt[3] <= 0:
+            canvas.delete(pt[0])
+            parts.remove(pt)
 
     root.after(100, tick)
 
@@ -295,13 +694,19 @@ def open_eyes():
     root.after(random.randint(2000, 5000), blink)
 
 
-# ---------------------------------------------------------------- Maus & Menü
+def autosave():
+    save()
+    root.after(60000, autosave)
+
+
+# ================================================================ Maus & Menü
 drag = {"x": 0, "y": 0, "wx": 0, "wy": 0, "moved": False}
 
 
 def on_press(event):
     global last_activity
     last_activity = time.monotonic()
+    clear_action()
     root.focus_force()
     drag.update(x=event.x_root, y=event.y_root,
                 wx=root.winfo_x(), wy=root.winfo_y(), moved=False)
@@ -312,34 +717,60 @@ def on_motion(event):
     if abs(dx) + abs(dy) > 4:
         drag["moved"] = True
     if drag["moved"]:
+        if state != "held":
+            set_state("held")                    # hochgehoben!
         root.geometry(f"+{drag['wx'] + dx}+{drag['wy'] + dy}")
 
 
 def on_release(event):
     if not drag["moved"]:
         pet_bitzi()
+    else:
+        set_state("idle")                        # wieder abgesetzt: kurz aufstampfen
+        start_action("land")
+        say("Puh!", 1200)
+
+
+def set_hover(value):
+    global hovered
+    hovered = value
 
 
 def quit_bitzi(*_):
     root.quit()
 
 
+def show_menu(event):
+    need = next((n for n, _ in LEVELS if n > bond), None)
+    more = f", noch {int(need - bond) + 1} bis zur nächsten Stufe" if need else ""
+    menu.entryconfigure(0, label=f"Freundschaft: {LEVELS[level()][1]}{more}")
+    menu.tk_popup(event.x_root, event.y_root)
+
+
 menu = tk.Menu(root, tearoff=0)
-for n in ORDER:
+menu.add_command(label="", state="disabled")     # Eintrag 0: Freundschaftsanzeige
+menu.add_separator()
+for n in MANUAL:
     menu.add_command(label=STATES[n][0], command=lambda n=n: set_state(n))
+menu.add_separator()
+menu.add_checkbutton(label="Spazieren gehen", variable=walk_on)
+menu.add_checkbutton(label="Auf Tastatur und Maus reagieren", variable=react_on)
+menu.add_checkbutton(label="Fürsorge-Hinweise (Pausen, spät)", variable=care_on)
 menu.add_separator()
 menu.add_command(label="Beenden", command=quit_bitzi)
 
 canvas.bind("<ButtonPress-1>", on_press)
 canvas.bind("<B1-Motion>", on_motion)
 canvas.bind("<ButtonRelease-1>", on_release)
-canvas.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+canvas.bind("<Button-3>", show_menu)
+canvas.bind("<Enter>", lambda e: set_hover(True))
+canvas.bind("<Leave>", lambda e: set_hover(False))
 root.bind("<Escape>", quit_bitzi)
-for i, n in enumerate(ORDER, start=1):
+for i, n in enumerate(MANUAL, start=1):
     root.bind(str(i), lambda event, n=n: set_state(n))
 
 
-# ---------------------------------------------------------------- Strg+C
+# ================================================================ Strg+C
 def stop(signum, frame_):
     print("Bitzi schläft jetzt ein ...")
     root.quit()
@@ -352,10 +783,35 @@ def keepalive():
     root.after(100, keepalive)
 
 
+# ================================================================ Begrüßung & Start
+def greet():
+    gap = None if last_seen is None else time.time() - last_seen
+    if gap is None:
+        say("Hallo, ich bin Bitzi!", 3000)
+    elif gap > 86400:                            # lange nicht gesehen
+        if level() >= 1:
+            set_state("love")
+            for _ in range(5):
+                spawn_heart()
+            back_to_idle_later(4000)
+        say("Ich hab dich vermisst!", 4000)
+    elif is_late():
+        say("So spät noch hier? Ich bleib bei dir.", 4000)
+    elif gap > 1800:
+        say("Schön, dass du wieder da bist!", 3000)
+    else:
+        say("Da bist du ja wieder!", 2500)
+
+
 keepalive()
+listeners = start_listeners()
 set_state("idle")
-say("Hallo, ich bin Bitzi!", 2500)
+greet()
 tick()
+autosave()
 root.after(3000, blink)
 root.mainloop()
+save()
+for lst in listeners:
+    lst.stop()
 root.destroy()
