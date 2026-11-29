@@ -1,1 +1,4 @@
 bitzi_save.json
+dist/
+build/
+*.spec
